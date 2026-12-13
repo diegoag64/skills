@@ -8,12 +8,18 @@ Agent skills by Diego Arias.
 npx skills add diegoag64/skills
 ```
 
-Or install a single skill:
+To install just one skill, choose either command.
 
 ```bash
 npx skills add diegoag64/skills --skill exact-retro
+npx skills add diegoag64/skills --skill exact-review
 ```
 
 ## Skills
 
 - **[exact-retro](skills/exact-retro/SKILL.md)** turns past agent threads into feedback notes for the [Exact SDK](https://github.com/expo/exact) team. Use it if you keep Exact's feedback reminders off and want to report problems from a long thread afterward. It reads the thread and its subagents, drops problems that the current SDK has fixed, and saves the rest as drafts in your app. It sends nothing to Expo until you approve the notes.
+- **[exact-review](skills/exact-review/SKILL.md)** reviews a PR, commit range, or local diff for regressions. It checks each claim against reachable behavior, separates defects from gaps in test coverage, and can verify earlier findings. Use it solo or ask for independent reviewers.
+
+## Review examples
+
+In Codex, try `$exact-review PR #42 with two independent reviewers`. In Claude Code, try `/exact-review verify the findings on PR #42`.
