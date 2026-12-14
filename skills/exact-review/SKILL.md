@@ -27,6 +27,12 @@ Check existing artifacts and test results against the revision, dependency pins,
 
 Before an expensive clean build or broad suite, identify what it would establish and why a smaller check cannot settle it. Run independent checks concurrently when they will not compete for resources or distort timing. Continue other investigation while necessary builds run. Never use stale artifacts to support a verdict.
 
+## Manage Exact review builds
+
+For exact-engine-vfx and exact-design, use [the private build workflow](cache.md) before creating temporary build outputs. The lead shares verified read-only inputs once and includes the workflow in each reviewer brief. Reuse a matching publication or test result where sufficient. Never share a writable target.
+
+Each reviewer who needs builds runs `exact-review-cache start` and uses its private base and head exports. Keep evidence outside Cargo profiles. Stop only your own temporary processes, wait for consumers, then run `exact-review-cache finish "$run"` from outside the export. Report the path, sizes and any 15 GiB warning to the lead. Include incomplete runs and unmanaged caches in the handoff. Never mark a live run complete. Never delete build output without explicit authorization or schedule cleanup.
+
 ## Evidence standard for every reviewer
 
 1. Start with the highest-impact behavior changed or removed. Prioritize correctness, data loss, broken workflows, accessibility, compatibility, lifecycle and any explicit requirements such as deterministic replay.

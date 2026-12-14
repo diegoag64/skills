@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Track private review exports. Only clean --completed removes build profiles."""
+import argparse
+import ctypes
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+import time
+import uuid
+
+ROOT = Path.home() / '.cache' / 'exact-reviews'
+REPOS = ('exact-engine-vfx', 'exact-design')
+GIB = 1024 ** 3
+WARNING = 15 * GIB
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def check_dir(path):
+    require(path.resolve() == path and path.is_dir() and path.owner() == ROOT.owner()
+            and not path.is_mount(), f'unsafe directory {path}')
+
+
+def save(run, data):
+    tmp = run / ('.manifest-' + uuid.uuid4().hex)
+    with tmp.open('x') as out:
+        json.dump(data, out, indent=2)
+        out.write('\n')
+    tmp.replace(run / 'manifest.json')
+
+
+def load(run):
+    require(run.is_absolute() and run.parent.parent.parent == ROOT
+            and run.parent.parent.name in REPOS
+            and re.fullmatch(r'[0-9a-f]{32}', run.name), 'invalid run path')
+    for folder in (run.parent.parent, run.parent, run):
+        check_dir(folder)
+    path = run / 'manifest.json'
+    require(path.is_file() and not path.is_symlink(), 'invalid manifest')
+    data = json.loads(path.read_text())
+    require(isinstance(data, dict) and data.get('run') == str(run)
+            and data.get('version') == 1 and data.get('state') in ('open', 'completed', 'cleaned')
+            and isinstance(data.get('profiles'), dict), 'invalid run metadata')
+    return data
+
+
+def profiles(run):
+    # Derive paths independently of the manifest. Never accept an arbitrary target.
+    for side in ('base', 'head'):
+        export = run / side
+        check_dir(export)
+        require(not os.path.lexists(export / '.git'), 'worktree detected')
+        if run.parent.parent.name == 'exact-design':
+            parents = [p for p in export.glob('.exact/exact3-target*')
+                       if re.fullmatch(r'exact3-target(-[0-9a-f]{7,40})?', p.name)]
+        else:
+            parents = [export / 'target/studio-cli']
+        for parent in parents:
+            for name in ('debug', 'release', 'wasm32-unknown-unknown'):
+                path = parent / name
+                if not os.path.lexists(path):
+                    continue
+                check_dir(path)
+                require((path / '.cargo-lock').is_file() or
+                        (parent / 'CACHEDIR.TAG').is_file(), f'unmarked profile {path}')
+                yield path
+
+
+# Darwin getattrlist: ATTR_CMNEXT_PRIVATESIZE excludes shared clone blocks.
+def private_reader():
+    if sys.platform != 'darwin':
+        return lambda path: None
+    getattrlist = ctypes.CDLL(None).getattrlist
+    attrs = ctypes.create_string_buffer(struct.pack('=HHIIIII', 5, 0, 0, 0, 0, 0, 8))
+    result = ctypes.create_string_buffer(12)
+
+    def read(path):
+        if getattrlist(os.fsencode(path), attrs, result, 12, 0x21) == 0:
+            length, size = struct.unpack('=IQ', result.raw)
+            if length == 12:
+                return size
+        return None
+    return read
+
+
+def snapshot(path):
+    digest = hashlib.sha256()
+    allocated = private = 0
+    read = private_reader()
+    device = path.stat().st_dev
+
+    def visit(p):
+        nonlocal allocated, private
+        info = p.lstat()
+        require(info.st_dev == device and p.name != '.git', f'unsafe entry {p}')
+        digest.update(repr((str(p), info.st_ino, info.st_ctime_ns, info.st_size,
+                            info.st_mtime_ns, info.st_mode)).encode(errors='surrogateescape'))
+        if stat.S_ISDIR(info.st_mode):
+            for child in sorted(p.iterdir()):
+                visit(child)
+        elif stat.S_ISREG(info.st_mode):
+            if info.st_nlink == 1:
+                allocated += info.st_blocks * 512
+                if private is not None:
+                    size = read(p)
+                    private = None if size is None else private + size
+        else:
+            require(stat.S_ISLNK(info.st_mode), f'special file {p}')
+    visit(path)
+    return dict(digest=digest.hexdigest(), allocated=allocated, private=private)
+
+
+def scan(run):
+    return {str(p.relative_to(run)): snapshot(p) for p in profiles(run)}
+
+
+def idle(run):
+    # Refuse cleanup if either inventory is unavailable or incomplete.
+    for command in (['/usr/sbin/lsof', '-nP', '-Fpn'], ['/bin/ps', '-axww', '-o', 'pid=,command=']):
+        result = subprocess.run(command, capture_output=True, timeout=30)
+        require(not result.returncode and not result.stderr and len(result.stdout.splitlines()) > 10,
+                f'cannot verify activity with {command[0]}')
+        own_pid = str(os.getpid()).encode()
+        for line in result.stdout.splitlines():
+            if command[0] == '/bin/ps' and line.split(None, 1)[:1] == [own_pid]:
+                continue
+            require(os.fsencode(run.name) not in line, f'active review {run}')
+
+
+def report(run, data):
+    records = list(data['profiles'].values())
+    allocated = sum(p['allocated'] for p in records)
+    private = None if any(p['private'] is None for p in records) else sum(p['private'] for p in records)
+    label = 'unknown' if private is None else f'{private/GIB:.3f} GiB'
+    print(f"{data['state']:10} {run}  owner={data['owner']}  {len(records)} profiles  "
+          f"{allocated/GIB:.3f} GiB allocated, {label} private")
+
+
+def clean(run, data, apply):
+    require(data['state'] == 'completed', 'review is incomplete or already cleaned')
+    current = scan(run)
+    require({k: v['digest'] for k, v in current.items()} ==
+            {k: v['digest'] for k, v in data['profiles'].items()},
+            'profiles changed since completion')
+    idle(run)
+    for name in current:
+        path = run / name
+        print('Removing' if apply else 'Would remove', path)
+        if apply:
+            require(shutil.rmtree.avoids_symlink_attacks, 'unsafe rmtree implementation')
+            check_dir(path)
+            shutil.rmtree(path)
+    if apply:
+        data.update(state='cleaned', cleaned=time.time(), profiles={})
+        save(run, data)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    sub = parser.add_subparsers(dest='action', required=True)
+    start = sub.add_parser('start')
+    start.add_argument('repo', choices=REPOS)
+    start.add_argument('label', help='e.g. pr-148')
+    for field in ('owner', 'base', 'head'):
+        start.add_argument('--' + field, required=True)
+    sub.add_parser('finish').add_argument('run', type=Path)
+    sub.add_parser('status')
+    cleanup = sub.add_parser('clean', allow_abbrev=False)
+    cleanup.add_argument('--dry-run', action='store_true')
+    cleanup.add_argument('--completed', action='store_true')
+    cleanup.add_argument('--run', type=Path)
+    args = parser.parse_args()
+    if args.action == 'clean' and not (args.completed or args.dry_run):
+        parser.error('specify --dry-run or --completed')
+    os.umask(0o077)
+    if not ROOT.exists() and args.action in ('status', 'clean') and not getattr(args, 'run', None):
+        print('No managed reviews.')
+        return
+    if not ROOT.exists():
+        ROOT.mkdir(parents=True, exist_ok=True)
+    require(ROOT.resolve() == ROOT and ROOT.stat().st_uid == os.getuid(), 'unsafe cache root')
+    readonly = args.action == 'status' or (args.action == 'clean' and args.dry_run)
+    flags = os.O_RDONLY if readonly else os.O_CREAT | os.O_RDWR
+    with os.fdopen(os.open(ROOT / '.lock', flags | os.O_NOFOLLOW, 0o600), 'r') as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
+        if args.action == 'start':
+            require(re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}', args.label), 'invalid label')
+            for folder in (ROOT / args.repo, ROOT / args.repo / args.label):
+                folder.mkdir(exist_ok=True)
+                check_dir(folder)
+            run = folder / uuid.uuid4().hex
+            run.mkdir()
+            for name in ('base', 'head', 'evidence'):
+                (run / name).mkdir()
+            save(run, dict(version=1, run=str(run), owner=args.owner, base=args.base,
+                           head=args.head, created=time.time(), state='open', profiles={}))
+            print(run)
+            return
+        if args.action == 'finish':
+            data = load(args.run)
+            require(data['state'] == 'open', 'run already finalized')
+            data.update(state='completed', completed=time.time(), profiles=scan(args.run))
+            save(args.run, data)
+        selected = getattr(args, 'run', None) if args.action == 'clean' else None
+        runs = [selected] if selected else sorted(p.parent for p in ROOT.glob('*/*/*/manifest.json'))
+        total = failures = 0
+        for run in runs:
+            try:
+                data = load(run)
+                if data['state'] == 'cleaned' and not selected:
+                    continue
+                if args.action != 'finish' or run == args.run:
+                    report(run, data)
+                if data['state'] == 'completed':
+                    total += sum(p['allocated'] for p in data['profiles'].values())
+                if args.action == 'clean' and (selected or data['state'] == 'completed'):
+                    clean(run, data, args.completed and not args.dry_run)
+            except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as exc:
+                print(f'Skipped {run} ({exc})', file=sys.stderr)
+                failures += 1
+        if args.action != 'clean':
+            print(f'Completed profiles at finish: {total/GIB:.3f} GiB allocated')
+            if total >= WARNING:
+                print('15 GiB threshold reached. Review with exact-review-cache clean --dry-run.', file=sys.stderr)
+        return int(bool(failures))
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        sys.exit(str(exc))

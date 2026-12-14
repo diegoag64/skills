@@ -1,0 +1,45 @@
+# Private review builds on macOS
+
+Install once by linking `scripts/exact-review-cache` from this skill into a directory on PATH. The command uses Python 3.9+, macOS lsof and ps. Both Codex and Claude can use the same installation.
+
+## Open a run only when a build is needed
+
+Check whether a verified publication, test log or static trace already settles the question. Record the source commit, engine or SDK pin, toolchain, flags and command with shared evidence. If any differ, or independent reproduction matters, use a fresh private build. Give each reviewer a separate run. Keep shared inputs read-only.
+
+From the repository root, set `base` to the merge base, `head` to the reviewed commit, and `owner` to the reviewer or thread identifier. Use a short label such as `pr-148`. For example, with those variables set, run the following in a shell that stops on errors.
+
+```sh
+repo=exact-engine-vfx  # or exact-design
+run=$(exact-review-cache start "$repo" pr-148 --owner "$owner" --base "$base" --head "$head")
+printf '%s\n' "$run"
+git archive "$base" | tar -x -C "$run/base"
+git archive "$head" | tar -x -C "$run/head"
+```
+
+Export only the sides needed. For local changes, reproduce the intended diff in the export and identify it in the manifest arguments. Do not copy a checkout's Git metadata or unrelated changes. Verify the exported revisions, including any needed submodules or large files. Follow each project's setup instructions inside the exports. A clean export is not a Git worktree. Use the normal T3 or Worktrunk flow for actual worktrees.
+
+- **VFX** — Prefer serving a verified matching publication directly when possible. Even `--no-build` publishes Studio. When compilation is needed, follow the project's private copy-on-write seed instructions. Use the correct engine for each side.
+- **Design** — Verify the pin in `exact3/sdk.mjs` for each side. Reuse a matching, already provisioned SDK through `EXACT3` only if setup will leave it untouched. Use the repository's setup script for private compiler and adapter output. Avoid moving generated tool symlinks between exports.
+
+Keep screenshots, logs and reproduction scripts in `$run/evidence`. Never put evidence in Cargo profiles. Do not share writable targets. Stop only servers and watchers started for this run. Wait for all consumers to finish and leave the export before running the following command.
+
+```sh
+exact-review-cache finish "$run"
+```
+
+Finish records the completion time, directory fingerprints and sizes. Report the run path and sizes. If interrupted, keep the run open. Find it with `status` and finish it only after its owner confirms it is done. Use a new run for further builds. An open run cannot be cleaned. If the command or cache root is unavailable, use read-only evidence when sufficient. Otherwise report the limitation and any unmanaged temporary build paths.
+
+## Manual cleanup
+
+```sh
+exact-review-cache status
+exact-review-cache clean --dry-run
+# Only after explicit cleanup authorization
+exact-review-cache clean --completed --run "$run"
+# Or, when explicitly authorized for all completed reviews
+exact-review-cache clean --completed
+```
+
+The manifest lives under `~/.cache/exact-reviews/<repo>/<label>/<run-id>/`. Status shows the last completed measurement. The 15 GiB warning uses allocated bytes, which can overstate recovery on APFS. Private bytes exclude shared blocks and multiply linked files. Actual free space can differ. Open runs have no final measurement.
+
+Cleanup checks for changes, open files and command lines referencing the run. It skips unsafe or busy runs and fails closed if process inspection is unavailable. Run it outside the review directories. Never resume a completed run during cleanup. Review skipped runs manually. Cleanup covers only Cargo debug, release and wasm32-unknown-unknown profiles beneath VFX target/studio-cli or Design .exact/exact3-target directories, including revision suffixes. It keeps exports, SDKs, evidence and manifests. It never scans old /tmp reviews or working checkouts for deletion. No cleanup is scheduled.
