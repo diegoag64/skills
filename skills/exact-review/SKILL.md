@@ -14,9 +14,18 @@ Resolve the requested PR, range or local changes. Record the base and head revis
 ## Coordinate reviewers
 
 - Review directly by default. When the user requests multiple reviewers, launch independent subagents in parallel using the available host tools. Respect requested models, counts, effort and roles. If a requested model is unavailable, say so and do not silently substitute another.
-- Give each reviewer the same pinned scope, expected behavior, constraints and the instructions below. Include the actual review criteria in the assignment if a child cannot read this skill. A delegated reviewer performs its own review and never delegates again.
-- Give reviewers complementary areas based on the change. For two reviewers, one can compare user behavior and accessibility against base while the other traces state, data integrity, lifecycle and integration failures. For additional reviewers choose a distinct relevant risk. Keep the same evidence standard for everyone. Do not share other reviewers' verdicts during independent discovery.
-- For a request to verify existing findings, give the verifier the claims and triggers. Have them try to disprove each one and return a verdict with evidence, including dismissed claims. Avoid anchoring them on the original severity or proposed fix.
+- Before launching reviewers, prepare reusable inputs once when practical. Identify clean base and head snapshots, matching build artifacts, and existing test logs with their revisions, commands and environment. Share read-only inputs. Give each reviewer private scratch space, writable caches and ports as needed. Skip speculative builds.
+- Give every reviewer the same neutral brief. Include the review target, pinned revisions, original requirements, repository instructions, safety constraints, available inputs and this skill. Include the review criteria directly if the child cannot read the skill. Use fresh context where supported.
+- Let each reviewer choose what to investigate and how. Unless the user explicitly requests direction, do not divide the diff, assign specialties, suggest risks or pass along earlier conclusions. Keep findings private until independent reviews finish. Overlap is fine. A delegated reviewer never delegates again.
+- When the user explicitly asks to verify existing findings, supply the claims and triggers to each verifier. Ask them to try to disprove each claim and give a verdict with evidence, including dismissed claims. Omit the original severity and proposed fix where practical.
+
+## Choose verification independently
+
+Use the least expensive evidence that reliably settles the question. A deterministic trace with concrete supported inputs and observable outcomes can suffice. Use focused builds, browser comparisons or mutation tests when they resolve a specific uncertainty. Follow required repository checks.
+
+Check existing artifacts and test results against the revision, dependency pins, build options and environment before relying on them. Distinguish reused results from checks you ran. Repeat a check when its provenance, coverage or result is in doubt, or independent reproduction matters.
+
+Before an expensive clean build or broad suite, identify what it would establish and why a smaller check cannot settle it. Run independent checks concurrently when they will not compete for resources or distort timing. Continue other investigation while necessary builds run. Never use stale artifacts to support a verdict.
 
 ## Evidence standard for every reviewer
 
