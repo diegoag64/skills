@@ -21,7 +21,26 @@ Export only the sides needed. For local changes, reproduce the intended diff in 
 - **VFX** — Prefer serving a verified matching publication directly when possible. Even `--no-build` publishes Studio. When compilation is needed, follow the project's private copy-on-write seed instructions. Use the correct engine for each side.
 - **Design** — Verify the pin in `exact3/sdk.mjs` for each side. Reuse a matching, already provisioned SDK through `EXACT3` only if setup will leave it untouched. Use the repository's setup script for private compiler and adapter output. Avoid moving generated tool symlinks between exports.
 
-Keep screenshots, logs and reproduction scripts in `$run/evidence`. Never put evidence in Cargo profiles. Do not share writable targets. Stop only servers and watchers started for this run. Wait for all consumers to finish and leave the export before running the following command.
+## Run probes without editing cache files
+
+Run a one-off check from the appropriate private export using the interpreter’s standard input. For example, to check the packaged module without creating a script file, run this after a VFX development build.
+
+```sh
+(
+  cd "$run/head" || exit 1
+  node --input-type=module <<'JS'
+import { readFileSync } from 'node:fs'
+import { deepStrictEqual } from 'node:assert'
+deepStrictEqual(readFileSync('web/play.mjs'), readFileSync('web/dist/web/play.mjs'))
+JS
+)
+```
+
+For longer probes, create and edit the script in the provider’s private scratchpad only if that location is already writable. Pass the private export as the working directory or an explicit path. Never edit probe scripts under `$run/evidence`, in either export, or in the project. Keep logs, screenshots and results in `$run/evidence`. If no writable scratchpad is available, use an existing check or a source trace. Respect approvals and denials. Skip optional checks that would interrupt the user, and report any material limit. For an essential blocked check, tell the lead what is needed once.
+
+## Finish the run
+
+Keep evidence in `$run/evidence`. Never put evidence in Cargo profiles. Do not share writable targets. Stop only servers and watchers started for this run. Wait for all consumers to finish and leave the export before running the following command.
 
 ```sh
 exact-review-cache finish "$run"
