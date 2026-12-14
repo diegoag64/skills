@@ -32,7 +32,9 @@ Before an expensive clean build or broad suite, identify what it would establish
 
 For exact-engine-vfx and exact-design, use [the private build workflow](cache.md) before creating temporary build outputs. The lead shares verified read-only inputs once and includes the workflow in each reviewer brief. Reuse a matching publication or test result where sufficient. Never share a writable target.
 
-Each reviewer who needs builds runs `exact-review-cache start` and uses its private base and head exports. Keep evidence outside Cargo profiles. Stop only your own temporary processes, wait for consumers, then run `exact-review-cache finish "$run"` from outside the export. Report the path, sizes and any 15 GiB warning to the lead. Include incomplete runs and unmanaged caches in the handoff. Never mark a live run complete. Never delete build output without explicit authorization or schedule cleanup.
+Each reviewer who needs builds runs `exact-review-cache start` and uses its private base and head exports. Keep evidence outside Cargo profiles. Stop only your own temporary processes, wait for consumers, then run `exact-review-cache finish "$run"` from outside the export. Report the path, sizes and any 15 GiB warning to the lead. Include incomplete runs and unmanaged caches in the handoff. Never mark a live run complete. Reviewers leave cleanup to the lead.
+
+Keep completed build profiles through review, fixes and rechecks. Record the run paths in the PR handoff. After confirming the PR merged and all consumers finished, the lead follows [post-merge cleanup](cache.md#post-merge-cleanup) for that PR only. Honor explicit user authorization, including an existing instruction covering post-merge cleanup. Without it, report the dry run and leave the profiles intact. Preserve evidence and project caches. Never schedule cleanup.
 
 ## Evidence standard for every reviewer
 
