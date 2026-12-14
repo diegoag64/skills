@@ -48,16 +48,23 @@ exact-review-cache finish "$run"
 
 Finish records the completion time, directory fingerprints and sizes. Report the run path and sizes. If interrupted, keep the run open. Find it with `status` and finish it only after its owner confirms it is done. Use a new run for further builds. An open run cannot be cleaned. If the command or cache root is unavailable, use read-only evidence when sufficient. Otherwise report the limitation and any unmanaged temporary build paths.
 
-## Manual cleanup
+## Post-merge cleanup
+
+Keep the profiles available while the PR is open, including between review rounds. The lead records each managed run path with the repository, PR and reviewed revisions in the handoff. Include preparation and fix runs that used different labels. A review ends with a handoff if the PR is still open. Never merge or schedule a job to trigger cleanup.
+
+When handling a merge or starting the next review, check for previously merged PRs with retained profiles. Confirm the merge on the forge, match each run to the handoff and manifest, and verify that all reviewers and consumers have finished. Leave open, unidentified and unrelated runs alone. For a review without a PR, wait for an explicit cleanup request.
+
+From outside the exports, use the following commands for each confirmed run. Set `run` to its exact absolute path. Check the dry run before applying it. Proceed only with explicit user authorization covering that run, including a standing post-merge instruction. If authorization is missing, report the dry run and retain the profiles.
 
 ```sh
 exact-review-cache status
-exact-review-cache clean --dry-run
-# Only after explicit cleanup authorization
+exact-review-cache clean --dry-run --run "$run"
+# After a successful dry run and with authorization
 exact-review-cache clean --completed --run "$run"
-# Or, when explicitly authorized for all completed reviews
-exact-review-cache clean --completed
+exact-review-cache status
 ```
+
+Reserve `exact-review-cache clean --completed` without a run filter for an explicit request to purge all completed reviews. First inspect `exact-review-cache clean --dry-run`. Report cleaned runs, any skips and remaining usage. Leave changed or busy profiles for manual inspection. Never override safety checks or remove directories by hand.
 
 The manifest lives under `~/.cache/exact-reviews/<repo>/<label>/<run-id>/`. Status shows the last completed measurement. The 15 GiB warning uses allocated bytes, which can overstate recovery on APFS. Private bytes exclude shared blocks and multiply linked files. Actual free space can differ. Open runs have no final measurement.
 
