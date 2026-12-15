@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ibex Review"
+  short_description: "Check Ibex changes against CI and prospective merges"
+  default_prompt: "Use $ibex-review to check this Ibex change against current upstream and report what remains unverified."

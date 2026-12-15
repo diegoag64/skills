@@ -1,0 +1,20 @@
+# Choose checks from the actual change
+
+## Reproduce the repository's checks
+
+Read the candidate and target versions of the relevant workflows under `.github/workflows/`, the commands they call and applicable policies. Start with PR-triggered CI and standalone stubs for CLI changes. Follow reusable workflows, matrix conditions, pinned toolchains, features, working directories, environment settings and test filters. Inspect setup before running anything. Never execute workflow YAML blindly. Identify any checks the candidate drops or weakens.
+
+- Record which jobs apply and which local commands reproduce them. Recheck the exact Clippy invocation, including workspace, all-features, test targets and warning policy. Ordinary Cargo builds miss lint failures. A native run with different flags or operating system gives partial coverage.
+- Run the applicable repository commands on an isolated Git checkout. Confirm the current equivalents of `node scripts/caps.mjs`, `node scripts/issue.mjs check` and `./ref-check`. On Windows invoke a Python ref-check through the available interpreter after checking the shebang. Use check-only formatting and validation. Keep generated files untouched.
+- Check the revision's actual line budget (historically 1,500 per source file) after merging. Use the repository checker for counting. Verify LLP references, active links, generated files, scope exceptions and the governing design changes. If CRLF or symlink handling changes the outcome, compare committed bytes with the local checkout and report both.
+- Compare failed jobs by their first causal diagnostic. One lint may break multiple jobs. Reproduce on the matching base or find a specific upstream fix before declaring a failure unrelated. Distinguish maintainer approval gates, pending checks, skipped jobs and failures.
+
+## Exercise relevant behavior
+
+Choose tests by affected contracts. A docs-only change rarely needs native packaging. Prefer focused probes that fail before the fix and pass afterward. For a broad build, explain what smaller checks cannot establish. Preserve existing coverage when tests move. Inspect discovery and actual counts, including any self-spawned Rust test using `--exact` whose fully qualified name might change.
+
+- For Node compatibility, compare the same supported input on the same OS with the intended Node version, base and candidate. Capture return values, errors, streams, exit status and side effects. Use synthetic environment variables, private temporary files, isolated consoles and loopback endpoints. Never print the real environment or touch the user's terminal mode.
+- Test a change with its consumers. For environment handling, check the child actually sees the intended values after edits, deletion and replacement. Test default inheritance and explicit overrides. Include distinct Unicode names and hidden drive entries when relevant. For paths, verify actual disk and embedded reads, links, drive-relative names, file URLs and working-directory changes.
+- For standalone changes, consider direct CLI execution, packaged binaries and snapshots. Separate capture-time and runtime inputs. Verify stub profile selection, optional dependency isolation and static runtime requirements with current build flags. Check the smallest applicable profile as well as feature-enabled builds. Track size changes when covered by policy. A cross-target build alone proves no runtime behavior on the target.
+- Identify the host before choosing commands. On macOS distinguish native Apple Silicon from translation and check applicable POSIX behavior. On Windows distinguish MSVC, shell path rewriting, console versus redirection and clean-guest behavior. On Linux check applicable native CI paths. Treat WSL as a separate Linux environment when locally available and appropriate. Record unavailable targets without guessing outcomes.
+- If two PRs interact, compare each against the base and run a focused end-to-end case on the combination. If the combined case fails, identify the first failing combination and candidate ownership. An earlier manually reconciled build is useful context but cannot certify a new merge.
