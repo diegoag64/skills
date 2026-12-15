@@ -1,0 +1,13 @@
+[workspace]
+[package]
+name="qualify"
+edition="2021"
+version="0.1.0"
+[dependencies]
+exact-toolchain={path="CHECKOUT/toolchain"}
+exact-trust={path="CHECKOUT/trust"}
+ring="0.17"
+serde_json="1"
+sha2="0.10"
+[profile.release]
+strip=true

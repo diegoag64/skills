@@ -1,0 +1,4 @@
+interface:
+  display_name: "Exact Windows"
+  short_description: "Qualify Exact3 Windows LLP changes and PRs"
+  default_prompt: "Use $exact-windows doctor to check my Windows and Linux verification environment."
