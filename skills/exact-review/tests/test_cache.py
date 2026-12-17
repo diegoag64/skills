@@ -5,6 +5,7 @@ import runpy
 from unittest.mock import patch
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -69,6 +70,18 @@ class ReviewCache(unittest.TestCase):
         self.cli('clean', '--completed')
         self.assertFalse(profile.exists())
 
+    def test_launching_shell_is_not_activity(self):
+        run, profile = self.create()
+        self.cli('finish', run)
+        other = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', str(run)])
+        self.addCleanup(other.kill)
+        self.assertIn('active review', self.cli('clean', '--completed', '--run', run, fails=True))
+        other.kill()
+        other.wait()
+        subprocess.run(['/bin/sh', '-c', f'"{CLI}" clean --completed --run "{run}"; :'], check=True,
+                       env=dict(os.environ, HOME=str(self.home)), capture_output=True)
+        self.assertFalse(profile.exists())
+
     def test_threshold_and_tampering(self):
         run, profile = self.create()
         self.cli('finish', run)
@@ -119,6 +132,31 @@ class ReviewCache(unittest.TestCase):
         self.assertFalse((run / 'base').exists() or (run / 'head').exists())
         self.assertTrue((run / 'evidence/log.txt').exists())
         self.assertEqual(json.loads((run / 'manifest.json').read_text())['state'], 'cleaned')
+
+    def test_nested_checkouts_and_revisions(self):
+        repo = self.home / 'repo'
+        git = lambda *args: subprocess.run(['git', '-C', repo, *args], check=True,
+                                           capture_output=True, text=True).stdout.strip()
+        repo.mkdir()
+        git('init', '--quiet')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'a')
+        result = subprocess.run([CLI, 'start', 'exact-sample-app', 'pr-4', '--owner', 'one',
+                                 '--base', 'HEAD', '--head', 'local-diff'], cwd=repo, text=True,
+                                capture_output=True, env=dict(os.environ, HOME=str(self.home)))
+        run = Path(result.stdout.strip())
+        data = json.loads((run / 'manifest.json').read_text())
+        self.assertEqual((data['base'], data['head']), (git('rev-parse', 'HEAD'), 'local-diff'))
+        dependency = run / 'head/.deps/game/.git'
+        dependency.mkdir(parents=True)
+        self.cli('finish', run)
+        (dependency / 'index').touch()
+        self.cli('clean', '--completed', '--run', run)
+        self.assertFalse((run / 'head').exists())
+        other = Path(self.cli('start', 'exact-sample-app', 'pr-5', '--owner', 'one',
+                              '--base', 'a', '--head', 'b').strip())
+        (other / 'head/sub').mkdir()
+        (other / 'head/sub/.git').write_text('gitdir: /elsewhere\n')
+        self.assertIn('linked worktree', self.cli('finish', other, fails=True))
 
     def test_seed_clones_a_completed_run(self):
         run, profile = self.create()
