@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Track private review exports. Only clean --completed removes build profiles."""
+"""Track private review exports. Only clean --completed removes a run's base and head exports."""
 import argparse
 import ctypes
 import fcntl
@@ -17,9 +17,16 @@ import time
 import uuid
 
 ROOT = Path.home() / '.cache' / 'exact-reviews'
-REPOS = ('exact-engine-vfx', 'exact-design')
+REPO = re.compile(r'exact(-[a-z0-9]+)*')
 GIB = 1024 ** 3
 WARNING = 15 * GIB
+# Total completed exports at which start asks for a cleanup of merged reviews.
+CACHE_WARNING = 50 * GIB
+
+
+def repo_name(value):
+    require(REPO.fullmatch(value), f'invalid repository {value}')
+    return value
 
 
 def require(condition, reason):
@@ -42,7 +49,7 @@ def save(run, data):
 
 def load(run):
     require(run.is_absolute() and run.parent.parent.parent == ROOT
-            and run.parent.parent.name in REPOS
+            and REPO.fullmatch(run.parent.parent.name)
             and re.fullmatch(r'[0-9a-f]{32}', run.name), 'invalid run path')
     for folder in (run.parent.parent, run.parent, run):
         check_dir(folder)
@@ -55,26 +62,15 @@ def load(run):
     return data
 
 
-def profiles(run):
-    # Derive paths independently of the manifest. Never accept an arbitrary target.
+def exports(run):
+    # The whole base and head exports, so cleanup reaches every build folder in them.
     for side in ('base', 'head'):
         export = run / side
+        if not os.path.lexists(export):
+            continue
         check_dir(export)
         require(not os.path.lexists(export / '.git'), 'worktree detected')
-        if run.parent.parent.name == 'exact-design':
-            parents = [p for p in export.glob('.exact/exact3-target*')
-                       if re.fullmatch(r'exact3-target(-[0-9a-f]{7,40})?', p.name)]
-        else:
-            parents = [export / 'target/studio-cli']
-        for parent in parents:
-            for name in ('debug', 'release', 'wasm32-unknown-unknown'):
-                path = parent / name
-                if not os.path.lexists(path):
-                    continue
-                check_dir(path)
-                require((path / '.cargo-lock').is_file() or
-                        (parent / 'CACHEDIR.TAG').is_file(), f'unmarked profile {path}')
-                yield path
+        yield export
 
 
 # Darwin getattrlist: ATTR_CMNEXT_PRIVATESIZE excludes shared clone blocks.
@@ -122,7 +118,7 @@ def snapshot(path):
 
 
 def scan(run):
-    return {str(p.relative_to(run)): snapshot(p) for p in profiles(run)}
+    return {str(p.relative_to(run)): snapshot(p) for p in exports(run)}
 
 
 def idle(run):
@@ -160,6 +156,11 @@ def clean(run, data, apply):
         if apply:
             require(shutil.rmtree.avoids_symlink_attacks, 'unsafe rmtree implementation')
             check_dir(path)
+            # Reviews may leave read-only directories, which block unlinking their entries.
+            for folder, _, _ in os.walk(path):
+                mode = os.lstat(folder).st_mode
+                if stat.S_ISDIR(mode) and not mode & stat.S_IWUSR:
+                    os.chmod(folder, mode | stat.S_IWUSR)
             shutil.rmtree(path)
     if apply:
         data.update(state='cleaned', cleaned=time.time(), profiles={})
@@ -170,10 +171,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = parser.add_subparsers(dest='action', required=True)
     start = sub.add_parser('start')
-    start.add_argument('repo', choices=REPOS)
+    start.add_argument('repo', type=repo_name, help='e.g. exact-engine-vfx')
     start.add_argument('label', help='e.g. pr-148')
     for field in ('owner', 'base', 'head'):
         start.add_argument('--' + field, required=True)
+    start.add_argument('--seed', type=Path,
+                       help="a completed run of the same repository whose exports to clone")
     sub.add_parser('finish').add_argument('run', type=Path)
     sub.add_parser('status')
     cleanup = sub.add_parser('clean', allow_abbrev=False)
@@ -199,13 +202,32 @@ def main():
             for folder in (ROOT / args.repo, ROOT / args.repo / args.label):
                 folder.mkdir(exist_ok=True)
                 check_dir(folder)
+            seed = None
+            if args.seed:
+                seed = load(args.seed.absolute())
+                require(seed['state'] == 'completed' and args.seed.absolute().parent.parent.name == args.repo,
+                        'the seed must be a completed run of the same repository')
             run = folder / uuid.uuid4().hex
             run.mkdir()
             for name in ('base', 'head', 'evidence'):
                 (run / name).mkdir()
+            if seed:
+                # APFS clones share blocks until a build changes them.
+                for side in ('base', 'head'):
+                    source = Path(seed['run']) / side
+                    if source.is_dir() and any(source.iterdir()):
+                        copy = subprocess.run(['/bin/cp', '-cR', f'{source}/.', str(run / side)])
+                        require(copy.returncode == 0, f'cannot clone {source}')
             save(run, dict(version=1, run=str(run), owner=args.owner, base=args.base,
-                           head=args.head, created=time.time(), state='open', profiles={}))
+                           head=args.head, created=time.time(), state='open', profiles={},
+                           **({'seed': seed['run']} if seed else {})))
             print(run)
+            held = [load(p.parent) for p in ROOT.glob('*/*/*/manifest.json')]
+            held = [d for d in held if d['state'] == 'completed']
+            size = sum(p['allocated'] for d in held for p in d['profiles'].values())
+            if size >= CACHE_WARNING:
+                print(f'{len(held)} completed reviews hold {size/GIB:.0f} GiB. Clean those whose PRs merged: '
+                      'exact-review-cache clean --dry-run', file=sys.stderr)
             return
         if args.action == 'finish':
             data = load(args.run)

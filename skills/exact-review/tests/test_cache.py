@@ -94,11 +94,54 @@ class ReviewCache(unittest.TestCase):
         outside = self.home / 'outside'
         profile.rename(outside)
         profile.symlink_to(outside)
-        self.cli('finish', run, fails=True)
+        self.cli('finish', run)
         self.cli('clean', '--completed', '--run', outside, fails=True)
+        self.cli('clean', '--completed', '--run', run)
+        self.assertFalse(os.path.lexists(profile))
         self.cli('start', 'exact-design', '..', '--base', 'a', '--head', 'b',
                  '--owner', 'me', fails=True)
+        self.cli('start', '../outside', 'pr-1', '--base', 'a', '--head', 'b',
+                 '--owner', 'me', fails=True)
         self.assertTrue((outside / 'object').exists())
+
+    def test_cleans_every_build_folder(self):
+        run = Path(self.cli('start', 'exact-sample-app', 'pr-2', '--owner', 'one',
+                            '--base', 'a', '--head', 'b').strip())
+        for side in ('base', 'head'):
+            locked = run / side / 'target/tests/debug'
+            locked.mkdir(parents=True)
+            (locked / 'object').write_bytes(b'a' * 16384)
+            locked.chmod(0o500)
+        (run / 'evidence/log.txt').touch()
+        self.cli('finish', run)
+        self.assertIn('Would remove', self.cli('clean', '--dry-run', '--run', run))
+        self.cli('clean', '--completed', '--run', run)
+        self.assertFalse((run / 'base').exists() or (run / 'head').exists())
+        self.assertTrue((run / 'evidence/log.txt').exists())
+        self.assertEqual(json.loads((run / 'manifest.json').read_text())['state'], 'cleaned')
+
+    def test_seed_clones_a_completed_run(self):
+        run, profile = self.create()
+        self.cli('start', 'exact-engine-vfx', 'pr-1', '--owner', 'two', '--base', 'a',
+                 '--head', 'b', '--seed', run, fails=True)
+        self.cli('finish', run)
+        self.cli('start', 'exact-design', 'pr-1', '--owner', 'two', '--base', 'a',
+                 '--head', 'b', '--seed', run, fails=True)
+        seeded = Path(self.cli('start', 'exact-engine-vfx', 'pr-1-r2', '--owner', 'two',
+                               '--base', 'a', '--head', 'c', '--seed', run).strip())
+        copy = seeded / profile.relative_to(run) / 'object'
+        self.assertEqual(copy.read_bytes(), (profile / 'object').read_bytes())
+        self.assertEqual(json.loads((seeded / 'manifest.json').read_text())['seed'], str(run))
+
+    def test_start_warns_about_a_full_cache(self):
+        run, _ = self.create()
+        self.cli('finish', run)
+        manifest = run / 'manifest.json'
+        data = json.loads(manifest.read_text())
+        next(iter(data['profiles'].values()))['allocated'] = 50 * 1024 ** 3
+        manifest.write_text(json.dumps(data))
+        self.assertIn('50 GiB', self.cli('start', 'exact-design', 'pr-3', '--owner', 'one',
+                                         '--base', 'a', '--head', 'b'))
 
 
 if __name__ == '__main__':
