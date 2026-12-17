@@ -11,18 +11,27 @@ Find failures worth acting on. A clean review is a successful outcome. Keep the 
 
 Resolve the requested PR, range or local changes. Record the base and head revisions, intended changes, and behavior that must survive. For a PR use the merge base and the actual PR head. Keep unrelated local edits out of the comparison. Check the issue, PR description and relevant repo instructions. For dependency migrations use each revision's matching dependency pin and generated outputs. Identify any mismatch that limits conclusions.
 
+## Know when to stop
+
+- Default to **one full review and, after material fixes, one targeted recheck**. Count rounds across the same PR or change, even as the head advances. Parallel reviewers count as one round. Honor explicit requests for a fresh full review or a different scope.
+- For a recheck, compare the last reviewed revision with the fixed head. Retest the original triggers, inspect the fixes and check directly affected behavior. A new commit alone does not restart the full review.
+- Stop when there are no material fixes to verify or the recheck is complete. Report any unresolved blockers. Extend the review on your own only for demonstrated data loss, a broken primary workflow or a substantial architectural change that invalidates earlier conclusions. Explain what warrants more work and limit it to the affected behavior. Stop once the evidence settles that question.
+- Keep minor defects and unusual, low-impact edge cases as follow-ups in the report. Avoid starting another fix or review cycle for them. A rare trigger can still warrant action when the consequences are severe.
+
 ## Coordinate reviewers
 
-- Review directly by default. When the user requests multiple reviewers, launch independent subagents in parallel using the available host tools. Respect requested models, counts, effort and roles. If a requested model is unavailable, say so and do not silently substitute another.
+- Review directly by default. When the user requests multiple reviewers, launch independent subagents in parallel using the available host tools. Respect requested models, counts, effort and roles. If a requested model is unavailable, say so and do not silently substitute another. Keep findings private until independent reviews finish. A delegated reviewer never delegates again.
 - Before launching reviewers, prepare reusable inputs once when practical. Identify clean base and head snapshots, matching build artifacts, and existing test logs with their revisions, commands and environment. Share read-only inputs. Give each reviewer private scratch space, writable caches and ports as needed. Skip speculative builds.
 - Give every reviewer the same neutral brief. Include the review target, pinned revisions, original requirements, repository instructions, safety constraints, available inputs and this skill. Include the review criteria directly if the child cannot read the skill. Use fresh context where supported.
 - Include this instruction verbatim in every reviewer brief, including Neon and other ACP reviewers. “Run short probes in memory. For a longer script use your provider’s private scratchpad. Keep scripts out of the project and the review cache. Save only results in the run’s evidence directory. If an optional probe needs approval, skip it and report the limit. Never retry a permission prompt through another tool.”
-- Let each reviewer choose what to investigate and how. Unless the user explicitly requests direction, do not divide the diff, assign specialties, suggest risks or pass along earlier conclusions. Keep findings private until independent reviews finish. Overlap is fine. A delegated reviewer never delegates again.
-- When the user explicitly asks to verify existing findings, supply the claims and triggers to each verifier. Ask them to try to disprove each claim and give a verdict with evidence, including dismissed claims. Omit the original severity and proposed fix where practical.
+- For a full review, let each reviewer choose what to investigate and how. Unless the user explicitly requests direction, do not divide the diff, assign specialties, suggest risks or pass along earlier conclusions. Overlap is fine.
+- For a targeted recheck or a request to verify existing findings, give each verifier the same claims, triggers and relevant revisions. Ask them to try to disprove each claim and give a verdict with evidence, including dismissed claims. Omit the original severity and proposed fix where practical.
 
 ## Choose verification independently
 
 Use the least expensive evidence that reliably settles the question. A deterministic trace with concrete supported inputs and observable outcomes can suffice. Use focused builds, browser comparisons or mutation tests when they resolve a specific uncertainty. Follow required repository checks.
+
+Prioritize the main user workflow before exploring increasingly rare failure combinations. For interactive changes, exercise the real interaction when feasible and authorized. If only a simulation or background probe is available, state what remains unverified. Repeat broad suites, packaging or screenshot capture only when required or when the change could affect what they verify.
 
 Check existing artifacts and test results against the revision, dependency pins, build options and environment before relying on them. Distinguish reused results from checks you ran. Repeat a check when its provenance, coverage or result is in doubt, or independent reproduction matters.
 
