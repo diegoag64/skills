@@ -1,6 +1,6 @@
 # Private review builds on macOS
 
-Install once by linking `scripts/exact-review-cache` from this skill into a directory on PATH. The command uses Python 3.9+, macOS lsof and ps. Both Codex and Claude can use the same installation.
+Install once by linking `scripts/exact-review-cache` from this skill into a directory on PATH. It manages runs for any Exact app. It uses Python 3.9+, macOS lsof and ps. Every build a review makes lives in a run's exports, so the project checkout's `target/` and session scratch hold none.
 
 ## Open a run only when a build is needed
 
@@ -9,17 +9,21 @@ Check whether a verified publication, test log or static trace already settles t
 From the repository root, set `base` to the merge base, `head` to the reviewed commit, and `owner` to the reviewer or thread identifier. Use a short label such as `pr-148`. For example, with those variables set, run the following in a shell that stops on errors.
 
 ```sh
-repo=exact-engine-vfx  # or exact-design
+repo=exact-engine-vfx  # the app's repository name
 run=$(exact-review-cache start "$repo" pr-148 --owner "$owner" --base "$base" --head "$head")
 printf '%s\n' "$run"
 git archive "$base" | tar -x -C "$run/base"
 git archive "$head" | tar -x -C "$run/head"
 ```
 
+For a recheck or fix round, pass `--seed "$previous_run"` to `start` (a completed run of the same repository) instead of exporting from scratch. The new run starts as an APFS clone of the previous exports, builds included. Extract the new revision over the seeded side with `git archive "$head" | tar -x -C "$run/head"` and delete the files it removed (`git diff --name-only --diff-filter=D "$old_head" "$head"`), so Cargo rebuilds only what changed.
+
 Export only the sides needed. For local changes, reproduce the intended diff in the export and identify it in the manifest arguments. Do not copy a checkout's Git metadata or unrelated changes. Verify the exported revisions, including any needed submodules or large files. Follow each project's setup instructions inside the exports. A clean export is not a Git worktree. Use the normal T3 or Worktrunk flow for actual worktrees.
 
+Build with `CARGO_INCREMENTAL=0`: a review build compiles once, and incremental caches can be half its size. Each app finds the shared SDK checkout of its pin at `~/.exact/sdk/<pin>` (the `exact-sdk` skill) with `EXACT_ROOT` unset. A side pinned to a commit missing from the store fetches its own copy inside the export, which cleanup removes with the run.
+
 - **VFX** — Prefer serving a verified matching publication directly when possible. Even `--no-build` publishes Studio. When compilation is needed, follow the project's private copy-on-write seed instructions. Use the correct engine for each side.
-- **Design** — Verify the pin in `exact3/sdk.mjs` for each side. Reuse a matching, already provisioned SDK through `EXACT3` only if setup will leave it untouched. Use the repository's setup script for private compiler and adapter output. Avoid moving generated tool symlinks between exports.
+- **Design** — Verify the pin in `exact3/sdk.mjs` for each side. Use the repository's setup script for private compiler and adapter output. Avoid moving generated tool symlinks between exports.
 
 ## Run probes without editing cache files
 
@@ -64,8 +68,8 @@ exact-review-cache clean --completed --run "$run"
 exact-review-cache status
 ```
 
-Reserve `exact-review-cache clean --completed` without a run filter for an explicit request to purge all completed reviews. First inspect `exact-review-cache clean --dry-run`. Report cleaned runs, any skips and remaining usage. Leave changed or busy profiles for manual inspection. Never override safety checks or remove directories by hand.
+`start` warns when completed runs hold 50 GiB or more. Then run the post-merge cleanup above for each merged PR before building more. Reserve `exact-review-cache clean --completed` without a run filter for an explicit request to purge all completed reviews. First inspect `exact-review-cache clean --dry-run`. Report cleaned runs, any skips and remaining usage. Leave changed or busy profiles for manual inspection. Never override safety checks or remove directories by hand.
 
 The manifest lives under `~/.cache/exact-reviews/<repo>/<label>/<run-id>/`. Status shows the last completed measurement. The 15 GiB warning uses allocated bytes, which can overstate recovery on APFS. Private bytes exclude shared blocks and multiply linked files. Actual free space can differ. Open runs have no final measurement.
 
-Cleanup checks for changes, open files and command lines referencing the run. It skips unsafe or busy runs and fails closed if process inspection is unavailable. Run it outside the review directories. Never resume a completed run during cleanup. Review skipped runs manually. Cleanup covers only Cargo debug, release and wasm32-unknown-unknown profiles beneath VFX target/studio-cli or Design .exact/exact3-target directories, including revision suffixes. It keeps exports, SDKs, evidence and manifests. It never scans old /tmp reviews or working checkouts for deletion. No cleanup is scheduled.
+Cleanup checks for changes, open files and command lines referencing the run. It skips unsafe or busy runs and fails closed if process inspection is unavailable. Run it outside the review directories. Never resume a completed run during cleanup. Review skipped runs manually. Cleanup removes the run's whole `base` and `head` exports, every build folder in them included, and keeps the evidence and manifest. It never scans old /tmp reviews or working checkouts for deletion. No cleanup is scheduled.
