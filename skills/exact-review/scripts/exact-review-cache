@@ -74,6 +74,13 @@ def exports(run):
 
 
 # Darwin getattrlist: ATTR_CMNEXT_PRIVATESIZE excludes shared clone blocks.
+def revision(value):
+    # Record the commit a revision names from the current repository; keep labels for local diffs.
+    result = subprocess.run(['git', 'rev-parse', '--verify', '--quiet', value + '^{commit}'],
+                            capture_output=True, text=True)
+    return result.stdout.strip() if result.returncode == 0 else value
+
+
 def private_reader():
     if sys.platform != 'darwin':
         return lambda path: None
@@ -96,15 +103,22 @@ def snapshot(path):
     read = private_reader()
     device = path.stat().st_dev
 
-    def visit(p):
+    def visit(p, git=False):
         nonlocal allocated, private
         info = p.lstat()
-        require(info.st_dev == device and p.name != '.git', f'unsafe entry {p}')
-        digest.update(repr((str(p), info.st_ino, info.st_ctime_ns, info.st_size,
-                            info.st_mtime_ns, info.st_mode)).encode(errors='surrogateescape'))
+        require(info.st_dev == device, f'unsafe entry {p}')
+        # Setup may fetch dependencies as Git checkouts inside the export. A .git file or
+        # link would belong to a linked worktree of another repository.
+        require(p.name != '.git' or stat.S_ISDIR(info.st_mode), f'linked worktree {p}')
+        # Reading a checkout rewrites its index (git status), so Git metadata is left out
+        # of the fingerprint.
+        git = git or p.name == '.git'
+        if not git:
+            digest.update(repr((str(p), info.st_ino, info.st_ctime_ns, info.st_size,
+                                info.st_mtime_ns, info.st_mode)).encode(errors='surrogateescape'))
         if stat.S_ISDIR(info.st_mode):
             for child in sorted(p.iterdir()):
-                visit(child)
+                visit(child, git)
         elif stat.S_ISREG(info.st_mode):
             if info.st_nlink == 1:
                 allocated += info.st_blocks * 512
@@ -123,14 +137,20 @@ def scan(run):
 
 def idle(run):
     # Refuse cleanup if either inventory is unavailable or incomplete.
-    for command in (['/usr/sbin/lsof', '-nP', '-Fpn'], ['/bin/ps', '-axww', '-o', 'pid=,command=']):
+    for command in (['/usr/sbin/lsof', '-nP', '-Fpn'], ['/bin/ps', '-axww', '-o', 'pid=,ppid=,command=']):
         result = subprocess.run(command, capture_output=True, timeout=30)
         require(not result.returncode and not result.stderr and len(result.stdout.splitlines()) > 10,
                 f'cannot verify activity with {command[0]}')
-        own_pid = str(os.getpid()).encode()
-        for line in result.stdout.splitlines():
-            if command[0] == '/bin/ps' and line.split(None, 1)[:1] == [own_pid]:
-                continue
+        lines = result.stdout.splitlines()
+        if command[0] == '/bin/ps':
+            # The shells that launched this command name the run in their own command lines.
+            parents = {fields[0]: fields[1] for fields in (line.split(None, 2) for line in lines)}
+            launchers, pid = set(), str(os.getpid()).encode()
+            while pid in parents and pid not in launchers:
+                launchers.add(pid)
+                pid = parents[pid]
+            lines = [line for line in lines if line.split(None, 1)[0] not in launchers]
+        for line in lines:
             require(os.fsencode(run.name) not in line, f'active review {run}')
 
 
@@ -218,8 +238,8 @@ def main():
                     if source.is_dir() and any(source.iterdir()):
                         copy = subprocess.run(['/bin/cp', '-cR', f'{source}/.', str(run / side)])
                         require(copy.returncode == 0, f'cannot clone {source}')
-            save(run, dict(version=1, run=str(run), owner=args.owner, base=args.base,
-                           head=args.head, created=time.time(), state='open', profiles={},
+            save(run, dict(version=1, run=str(run), owner=args.owner, base=revision(args.base),
+                           head=revision(args.head), created=time.time(), state='open', profiles={},
                            **({'seed': seed['run']} if seed else {})))
             print(run)
             held = [load(p.parent) for p in ROOT.glob('*/*/*/manifest.json')]
