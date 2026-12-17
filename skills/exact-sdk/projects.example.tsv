@@ -1,0 +1,3 @@
+# Copy to ~/.exact/projects.tsv (or set EXACT_SDK_PROJECTS) and add one row per Exact app.
+# name	checkout (under $EXACT_PROJECTS, default ~/Documents/Code)	pin file	pin pattern (Python regex, group 1 is the full SHA)
+my-app	my-app	exact3/sdk.mjs	^export const revision = '([0-9a-f]{40})';$
