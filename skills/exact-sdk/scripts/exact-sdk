@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Manage the machine-wide Exact SDK checkouts in ~/.exact/sdk.
+
+Each entry is a worktree of the source clone: a pinned entry is named by its
+full commit and detached; a prototype entry is named by a label and holds a
+branch. Apps find ~/.exact/sdk/<their pin> on their own; EXACT_ROOT selects
+any other entry, with EXACT_UNPINNED=1 when it is off the pin.
+"""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HOME = Path.home()
+STORE = Path(os.environ.get('EXACT_SDK_STORE', HOME / '.exact/sdk'))
+SOURCE = Path(os.environ.get('EXACT_SOURCE', HOME / 'Documents/Code/exact'))
+PROJECTS = Path(os.environ.get('EXACT_PROJECTS', HOME / 'Documents/Code'))
+TABLE = Path(os.environ.get('EXACT_SDK_PROJECTS', HOME / '.exact/projects.tsv'))
+LINK = HOME / '.cargo/bin/exact'
+SHA = re.compile(r'^[0-9a-f]{40}$')
+
+
+def git(*args, cwd=SOURCE, check=True):
+    result = subprocess.run(['git', *args], cwd=cwd, capture_output=True, text=True)
+    if check and result.returncode:
+        sys.exit(f'git {" ".join(args)} failed in {cwd}:\n{result.stderr.strip()}')
+    return result.stdout.strip()
+
+
+def remote():
+    return 'upstream' if 'upstream' in git('remote').split() else 'origin'
+
+
+def projects():
+    require(TABLE.is_file(), f'no project table at {TABLE}; start from projects.example.tsv in the exact-sdk skill')
+    for line in TABLE.read_text().splitlines():
+        if line and not line.startswith('#'):
+            name, checkout, pin_file, pattern = line.split('\t')
+            yield name, PROJECTS / checkout, pin_file, re.compile(pattern, re.M)
+
+
+def read_pin(checkout, pin_file, pattern, ref=None):
+    text = (git('show', f'{ref}:{pin_file}', cwd=checkout, check=False) if ref
+            else (checkout / pin_file).read_text() if (checkout / pin_file).exists() else '')
+    match = pattern.search(text)
+    return match.group(1) if match else None
+
+
+def pins():
+    return {name: read_pin(checkout, f, p) for name, checkout, f, p in projects()}
+
+
+def cli_entry():
+    try:
+        target = LINK.resolve(strict=True)
+    except OSError:
+        return None
+    return target.parents[2] if STORE in target.parents else None
+
+
+def build(entry):
+    env = {**os.environ, 'CARGO_INCREMENTAL': '0'}
+    env.pop('EXACT_ROOT', None)
+    subprocess.run(['cargo', 'build', '--release', '--locked', '-p', 'exact-cli', '--bin', 'exact'],
+                   cwd=entry, env=env, check=True)
+    print(entry / 'target/release/exact')
+
+
+def resolve(rev):
+    git('fetch', '--quiet', remote(), 'main')
+    sha = git('rev-parse', '--verify', f'{rev}^{{commit}}')
+    require(SHA.match(sha), f'cannot resolve {rev}')
+    return sha
+
+
+def require(condition, message):
+    if not condition:
+        sys.exit(message)
+
+
+def cmd_status(_):
+    current = cli_entry()
+    print(f'store   {STORE}')
+    print(f'exact   {LINK} -> {current or "not a store CLI"}')
+    used = pins()
+    for name, pin in used.items():
+        present = 'ok' if pin and (STORE / pin).is_dir() else 'missing from store'
+        print(f'pin     {name:22} {pin[:10] if pin else "?":10} {present}')
+    for entry in sorted(STORE.glob('*')) if STORE.is_dir() else []:
+        head = git('rev-parse', '--short=10', 'HEAD', cwd=entry, check=False)
+        branch = git('branch', '--show-current', cwd=entry, check=False) or 'detached'
+        users = [n for n, p in used.items() if p == entry.name]
+        marks = (['exact CLI'] if entry == current else []) + users
+        cli = 'built' if (entry / 'target/release/exact').exists() else 'no CLI'
+        print(f'entry   {entry.name:40} {head} {branch:24} {cli:7} {", ".join(marks) or "unused"}')
+
+
+def cmd_add(args):
+    sha = resolve(args.rev)
+    entry = STORE / sha
+    if not entry.exists():
+        STORE.mkdir(parents=True, exist_ok=True)
+        git('worktree', 'add', '--quiet', '--detach', str(entry), sha)
+    require(git('rev-parse', 'HEAD', cwd=entry) == sha, f'{entry} is not at {sha}')
+    build(entry)
+
+
+def cmd_branch(args):
+    require(not SHA.match(args.label) and '/' not in args.label, 'use a short label, not a commit')
+    entry = STORE / args.label
+    require(not entry.exists(), f'{entry} exists')
+    base = resolve(args.base) if args.base else (cli_entry() and cli_entry().name)
+    require(base, 'name a base revision with --from')
+    git('worktree', 'add', '--quiet', '-b', f'sdk-proto/{args.label}', str(entry), base)
+    if args.build:
+        build(entry)
+    print(f'EXACT_ROOT={entry} EXACT_UNPINNED=1')
+
+
+def cmd_use(args):
+    entry = STORE / (resolve(args.rev) if not (STORE / args.rev).is_dir() else args.rev)
+    binary = entry / 'target/release/exact'
+    require(binary.exists(), f'no CLI in {entry}; run exact-sdk add first')
+    if LINK.is_symlink() or not LINK.exists():
+        LINK.unlink(missing_ok=True)
+    else:
+        sys.exit(f'{LINK} is not a link; run cargo uninstall exact-cli first')
+    LINK.symlink_to(binary)
+    print(f'{LINK} -> {binary}')
+
+
+def cmd_repin(args):
+    checkout = Path(args.checkout).resolve()
+    row = next((r for r in projects() if r[1].name == checkout.name or
+                (checkout / r[2]).exists() and r[3].search((checkout / r[2]).read_text())), None)
+    require(row, f'{checkout} matches no project in {TABLE}')
+    old = read_pin(checkout, row[2], row[3])
+    require(SHA.match(args.sha) and old, 'give the new full commit')
+    # Full mentions become the new commit; abbreviated ones (7+ characters) its 10-character form.
+    token = re.compile(rf'(?<![0-9a-f]){old[:7]}[0-9a-f]{{0,33}}(?![0-9a-f])')
+    for name in git('grep', '-l', old[:7], cwd=checkout, check=False).splitlines():
+        path = checkout / name
+        text = path.read_text()
+        new = token.sub(lambda m: args.sha if len(m.group()) == 40 else
+                        args.sha[:10] if old.startswith(m.group()) else m.group(), text)
+        if new != text:
+            path.write_text(new)
+            print(name)
+    require(read_pin(checkout, row[2], row[3]) == args.sha, 'the pin did not change')
+
+
+def cmd_remove(args):
+    entry = STORE / args.name
+    require(entry.is_dir(), f'no entry {entry}')
+    require(entry != cli_entry(), 'the exact CLI points into this entry; run exact-sdk use first')
+    users = [n for n, p in pins().items() if p == entry.name]
+    require(not users, f'pinned by {", ".join(users)}')
+    branch = git('branch', '--show-current', cwd=entry)
+    if not args.force:
+        require(not git('status', '--porcelain', cwd=entry), f'{entry} has uncommitted changes')
+        if branch:
+            ahead = git('rev-list', '--count', f'{branch}', '--not', '--remotes', cwd=entry)
+            require(ahead == '0', f'{branch} has {ahead} unpushed commits')
+    git('worktree', 'remove', '--force', str(entry))
+    print(f'removed {entry}' + (f'; branch {branch} kept' if branch else ''))
+
+
+parser = argparse.ArgumentParser(prog='exact-sdk', description=__doc__.splitlines()[0])
+sub = parser.add_subparsers(required=True)
+sub.add_parser('status', help='entries, project pins and the exact CLI').set_defaults(run=cmd_status)
+p = sub.add_parser('add', help='add a pinned entry and build its CLI')
+p.add_argument('rev')
+p.set_defaults(run=cmd_add)
+p = sub.add_parser('branch', help='add a prototype entry on branch sdk-proto/<label>')
+p.add_argument('label')
+p.add_argument('--from', dest='base')
+p.add_argument('--build', action='store_true')
+p.set_defaults(run=cmd_branch)
+p = sub.add_parser('use', help='point the exact command at an entry')
+p.add_argument('rev')
+p.set_defaults(run=cmd_use)
+p = sub.add_parser('repin', help="rewrite a project checkout's pin and its mentions")
+p.add_argument('checkout')
+p.add_argument('sha')
+p.set_defaults(run=cmd_repin)
+p = sub.add_parser('remove', help='remove an entry no project pins')
+p.add_argument('name')
+p.add_argument('--force', action='store_true', help='discard uncommitted or unpushed work')
+p.set_defaults(run=cmd_remove)
+
+if __name__ == '__main__':
+    args = parser.parse_args()
+    args.run(args)
